@@ -1,43 +1,79 @@
 # Rig Contract Validation Guide
 
-Learn how to turn messy natural language into Rust data your program can safely use.
+This repository teaches one idea that sits at the center of reliable LLM systems:
 
-This repository teaches one core idea:
+- people should be allowed to write naturally,
+- code should only trust data that matches an explicit contract.
 
-- People should be free to write naturally.
-- Your code should only trust data that matches a Rust type.
+In this project, that contract is a Rust type, and Rig is the tool that asks a model to produce a
+value that matches that type.
 
-That boundary is the heart of contract validation.
+## The Problem This Repository Solves
 
-If you later build larger LLM systems with Rig, including agent-style workflows, this same idea
-is what keeps the rest of your application stable.
+Large language models are very good at producing plausible text.
+Production systems do not need plausible text.
+They need data they can route, store, validate, and act on safely.
 
-## What This Repository Teaches
+That creates a tension:
 
-By the end of this guide, you will be able to:
+- users speak in flexible natural language,
+- software needs precise structure.
 
-1. Define a Rust type that acts as a contract for LLM output.
-2. Generate a JSON Schema from that type with `schemars`.
-3. Use Rig to extract structured data into that type.
-4. Understand what it means when extraction succeeds or fails.
-5. Compare two retry styles:
-   - Rig's built-in retry
-   - a manual retry-and-repair loop
+Here is the practical failure mode this repository is trying to prevent.
 
-The examples in this repo are grounded in a small intake workflow:
-
-- a user sends a message in natural language,
-- the model extracts a structured `VolunteerIntent`,
-- the rest of the Rust program works with that typed value instead of raw prose.
-
-## The Big Idea In One Minute
-
-Suppose a user writes:
+A user writes:
 
 > "Estoy en Madrid y puedo ayudar con la logistica."
 
-Your program does not want to guess forever about what that means.
-It wants a value like this:
+If your system stores only the prose, your program must keep guessing:
+
+- Is this person a volunteer or an organizer?
+- Is the city really Madrid?
+- Does "logistica" map to a supported skill?
+- Did the model infer something that was not actually said?
+
+That guessing is where fragile LLM systems usually begin.
+
+The remedy is to move the boundary:
+
+- input stays natural,
+- output becomes typed,
+- validation happens at the contract boundary.
+
+Core mental model:
+Natural language is for people.
+Contracts are for programs.
+
+Common mistake:
+Thinking "the answer sounds right" is the same as "the answer is safe to use in code."
+
+Advanced perspective:
+This is not only useful for extraction.
+The same boundary discipline is what keeps tool-calling agents, workflow engines, and RAG systems
+from drifting into unreliable hidden formats.
+
+## How To Read This Guide
+
+This guide is organized in the same order an expert would learn the topic:
+
+1. understand the problem,
+2. inspect the smallest working example,
+3. study the contract type,
+4. verify the schema before calling a model,
+5. add Rig extraction,
+6. study failure and retry behavior,
+7. connect the idea to larger agent systems.
+
+If you are reading this for the first time, resist the urge to jump straight to the provider-backed
+examples.
+The fastest way to understand this topic is to first understand the contract without any model
+involved.
+
+## Part 1: Intuition Before Terminology
+
+Suppose you want to classify volunteer intake messages for a civic workflow.
+
+The system should end up with a value like this:
 
 ```rust
 VolunteerIntent {
@@ -47,42 +83,40 @@ VolunteerIntent {
 }
 ```
 
-That shift matters:
+That value is useful because it is:
 
-- prose is flexible,
-- contracts are precise,
-- code becomes easier to test, route, log, and trust.
+- explicit,
+- typed,
+- easy to test,
+- easy to store,
+- easy to route to downstream code.
 
-In this repository, Rig is used to fill the contract, and Rust is used to enforce the shape of the
-result.
+This is the first important shift:
 
-## The Mental Model
+- the model is not being asked to "write a good answer",
+- it is being asked to fill a contract.
 
-Think of the flow like this:
+Core mental model:
+The model is a translator from free text into structured program data.
 
-```text
-user message
-   ->
-Rig extractor
-   ->
-Rust contract + schema
-   ->
-either:
-  - a valid VolunteerIntent
-  - or a clear extraction error
-```
+Common mistake:
+Thinking the JSON itself is the contract.
+The real contract in this repository is the Rust type.
 
-That means the program does not ask, "Did the model say something that sounds useful?"
+Advanced perspective:
+Once you treat a Rust type as the contract, JSON becomes only one serialized view of that contract.
+That makes refactoring and validation far easier than maintaining separate mental models for prose,
+JSON, and code.
 
-It asks, "Did the model produce data that matches the contract?"
+## Part 2: The Formal Model
 
-## Important Words, Explained Clearly
+Now that the intuition is clear, we can introduce the formal vocabulary.
 
 ### Contract
 
 A contract is the exact shape of data your program is willing to trust.
 
-In this repo, the contract is a Rust type:
+In this repository, the contract is:
 
 ```rust
 pub struct VolunteerIntent {
@@ -96,84 +130,63 @@ pub struct VolunteerIntent {
 
 A schema is the machine-readable description of that contract.
 
-Humans read the Rust type.
-Tools and models can work from the generated schema.
-
-This repository uses `schemars` to derive the schema from the Rust type, so there is one source of
-truth instead of two separate definitions.
+Humans usually read the Rust type.
+Tools can read the generated JSON Schema.
 
 ### Extractor
 
-An extractor is Rig's way of saying:
+An extractor in Rig is the component that says:
 
-"Take free-form text and return a value of this Rust type."
-
-That is why the extractor in this repo targets `VolunteerIntent`.
+"Take free-form text and try to return a value of this Rust type."
 
 ### Validation
 
-Validation means the output matches the contract shape.
+Validation means the returned data matches the contract shape.
 
-This is not the same as "the model sounded confident."
+It does not mean:
 
-Validation asks:
+- the model sounded persuasive,
+- the prose looked polished,
+- the answer seems roughly acceptable.
 
-- Did we get the fields we need?
-- Are enum values valid?
-- Is the result shaped like the Rust type?
+It means the data can be accepted as an instance of the contract.
 
 ### Retry
 
-A retry means trying extraction again after failure.
+A retry is a second or third extraction attempt after validation fails.
 
-This repo shows two ways to do that:
+This project shows two forms:
 
-- native Rig retry with `.retries(...)`
-- a manual retry loop that builds a repair prompt after failure
+- native Rig retry with `.retries(...)`,
+- manual retry with a repair prompt.
 
 ### Agent
 
-In Rig, an agent is usually a larger workflow built around a model, instructions, and sometimes
-tools or memory.
+In Rig, an agent is usually a broader model-driven workflow that may include instructions, tools,
+memory, and multi-step behavior.
 
-This repository does not build a full multi-tool agent.
-It teaches a smaller but essential building block: structured extraction.
+This repository focuses on extraction instead of a full agent loop.
+That is intentional.
+Extraction is one of the cleanest places to learn the contract boundary that larger agent systems
+also depend on.
 
-Why that still matters for agents:
+Core mental model:
+Contract, schema, extractor, and validation are different layers of the same idea.
 
-- agents often need structured tool inputs,
-- agents often need structured tool results,
-- contract validation is one of the main ways to keep agent workflows reliable.
+Common mistake:
+Blending these terms together and losing the architecture.
+The contract is the Rust type.
+The schema describes it.
+The extractor targets it.
+Validation checks whether it was satisfied.
 
-So even though the examples here use an extractor instead of a full agent loop, the lesson applies
-directly to agent design.
+Advanced perspective:
+Strong systems design often comes from keeping these layers separate even when the library makes
+them feel automatic.
 
-## Repository Tour
+## Part 3: The Smallest Working Example
 
-These are the most important files:
-
-- `src/contract.rs`
-  The Rust contract types used throughout the tutorial.
-- `src/main.rs`
-  The smallest offline example. No model call required.
-- `examples/schema_smoke.rs`
-  Proves the schema can be generated.
-- `examples/openrouter_contract_basic.rs`
-  Smallest provider-backed extraction example.
-- `src/manual_retry.rs`
-  The manual retry-and-repair teaching example.
-- `examples/manual_contract_repair.rs`
-  Runs the manual retry flow.
-- `examples/native_retry.rs`
-  Shows Rig's built-in retry.
-- `scripts/run-contract-smoke-check.sh`
-  Runs the deterministic smoke example.
-- `scripts/run-contract-examples.sh`
-  Runs the example suite and skips provider-backed examples when the API key is missing.
-
-## Start Here: The Offline Example
-
-The first run should be fully local and deterministic.
+Before any model call, this repository proves the contract is already useful.
 
 Run:
 
@@ -181,46 +194,9 @@ Run:
 cargo run
 ```
 
-This executes [`src/main.rs`](src/main.rs).
+This executes `src/main.rs`.
 
-That example proves four important things before any LLM is involved:
-
-1. `VolunteerIntent` is just a normal Rust value.
-2. It can be serialized into JSON.
-3. It can be deserialized back into the same Rust type.
-4. A JSON Schema can be generated from it.
-
-In other words, the contract is useful even before you call a model.
-
-### What `src/main.rs` Is Teaching
-
-The example creates this value:
-
-```rust
-let contract = VolunteerIntent {
-    stakeholder_type: StakeholderType::Volunteer,
-    city: Some("Paris".to_owned()),
-    skills: vec![Skill::SoftwareDevelopment, Skill::Logistics],
-};
-```
-
-Then it performs three useful checks:
-
-- JSON serialization
-- JSON deserialization
-- schema generation
-
-That is a strong teaching move because it separates two different ideas:
-
-- Rust contract design
-- model behavior
-
-First you understand the contract.
-Then you let the model try to satisfy it.
-
-### Code Snapshot: `src/main.rs`
-
-This is the real offline example:
+Here is the full example:
 
 ```rust
 use rust_llm_contract_verification_guide::{Skill, StakeholderType, VolunteerIntent};
@@ -257,11 +233,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-## Read The Contract Slowly
+### What This Example Is Proving
 
-Open [`src/contract.rs`](src/contract.rs).
+This tiny program proves four things:
 
-The core types are:
+1. the contract is a normal Rust value,
+2. it serializes into JSON,
+3. it deserializes back into the same type,
+4. it generates a schema.
+
+Step by step, the execution is:
+
+1. create a `VolunteerIntent`,
+2. serialize it,
+3. deserialize it,
+4. derive a schema from the same Rust type,
+5. print each representation.
+
+This is a very strong teaching move because it separates:
+
+- Rust contract design,
+- model behavior.
+
+Core mental model:
+If the contract is not solid before the model call, the model layer will not fix that weakness.
+
+Common mistake:
+Starting with prompt engineering before designing the contract.
+
+Expert extension:
+In larger systems, this same offline-first pattern becomes schema tests, golden serialization
+tests, and compatibility checks between versions of a contract.
+
+## Part 4: Designing The Contract
+
+Now read `src/contract.rs`.
+
+The contract types are:
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -292,29 +300,31 @@ pub struct VolunteerIntent {
 }
 ```
 
-Here is why this shape is a good teaching contract:
+### Why This Shape Works
 
-- `StakeholderType` is an enum, so the result must be one of a known set of roles.
-- `Skill` is an enum, so free-form phrases become normalized labels.
-- `Option<String>` for `city` means "city may be present, but it does not have to be."
-- `Vec<Skill>` means one user can have multiple skills.
+Each piece solves a different problem:
+
+- `StakeholderType` prevents role values from drifting into arbitrary strings.
+- `Skill` forces normalization into a controlled vocabulary.
+- `Option<String>` for `city` allows missing location without inventing one.
+- `Vec<Skill>` allows multiple skills without packing them into one string.
 
 ### Why The Derives Matter
 
-If you are new to these traits and macros, here is the practical meaning:
+If these macros are new to you, here is the practical meaning:
 
 - `Serialize`
-  Turns the Rust value into JSON.
+  Turns a Rust value into JSON.
 - `Deserialize`
-  Builds the Rust value from JSON.
+  Builds a Rust value from JSON.
 - `JsonSchema`
-  Lets `schemars` derive the schema Rig can use for structured extraction.
+  Lets `schemars` generate a schema from the type.
 - `Debug`
-  Makes the value easy to print while learning and debugging.
+  Makes inspection easier during learning and debugging.
 - `Clone`, `PartialEq`, `Eq`
-  Standard utility traits that help with tests and ordinary Rust ergonomics.
+  Support ordinary Rust ergonomics and tests.
 
-### Why `snake_case` Shows Up
+### Why `snake_case` Matters
 
 This attribute appears on the enums:
 
@@ -322,26 +332,46 @@ This attribute appears on the enums:
 #[serde(rename_all = "snake_case")]
 ```
 
-It means enum variants like `SoftwareDevelopment` become JSON values like
-`"software_development"`.
+It means a variant like `SoftwareDevelopment` becomes:
 
-That helps in two ways:
+```json
+"software_development"
+```
 
-- the machine format is stable,
-- the contract becomes easier to inspect and compare in logs or tests.
+That matters because machine values should be:
 
-## Run The Schema Smoke Example
+- stable,
+- predictable,
+- easy to compare across logs, tests, and schemas.
 
-Now run:
+Core mental model:
+Good contract design is about reducing ambiguity before any model is involved.
+
+Common mistakes:
+- using free-form strings where an enum should exist,
+- forcing a field to be required when the source message often omits it,
+- confusing "unknown" with "missing".
+
+Expert extension:
+In production systems, contract design becomes an exercise in balancing strictness and resilience.
+Too loose and downstream code becomes fragile.
+Too strict and real user inputs become hard to represent faithfully.
+
+## Part 5: Verifying The Schema Before Calling A Model
+
+The next problem is this:
+How do we know the contract is being turned into a real machine-readable schema before we involve a
+probabilistic model?
+
+That is what `examples/schema_smoke.rs` is for.
+
+Run:
 
 ```bash
 cargo run --example schema_smoke
 ```
 
-This example does not call a provider.
-It only checks that the contract can produce a schema with the expected fields.
-
-You should see markers like:
+You should see:
 
 ```text
 contract_schema_generated: true
@@ -349,17 +379,7 @@ schema_contains_stakeholder_type: true
 schema_contains_skills: true
 ```
 
-This example is important because it proves the contract boundary exists before any prompt or API
-call enters the picture.
-
-That is a strong engineering habit:
-
-- first verify the stable part,
-- then add the probabilistic part.
-
-### Code Snapshot: `examples/schema_smoke.rs`
-
-This is the smallest schema-only example:
+Here is the example:
 
 ```rust
 use schemars::schema_for;
@@ -386,56 +406,49 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-## Move To Provider-Backed Extraction
+### Why This Example Exists
 
-Once the offline path makes sense, move to a real model-backed example.
+It proves the stable part of the system before introducing uncertainty.
 
-### 1. Create Your Environment File
+Experts do this constantly:
 
-Run:
+- verify the deterministic boundary,
+- then add the probabilistic or distributed component.
 
-```bash
-cp .env.example .env
-```
+Core mental model:
+Schema generation is the bridge between the Rust type and the extractor.
 
-Then fill in:
+Common mistake:
+Treating schema generation as incidental library magic instead of part of the contract boundary.
 
-```dotenv
-OPENROUTER_API_KEY=your_key_here
-OPENROUTER_MODEL=openai/gpt-4o-mini
-RUST_LOG=info
-```
+Expert extension:
+In bigger systems, this step becomes schema snapshots, versioning, compatibility review, and API
+change control.
 
-`OPENROUTER_MODEL` is optional in practice because the examples fall back to the repository's
-default model constant.
+## Part 6: How Rig Extraction Works
 
-### 2. Run The Basic Extraction Example
+Now we can answer the central programming question:
+How does natural language become a `VolunteerIntent`?
 
-Run:
+### Intuition
 
-```bash
-cargo run --example openrouter_contract_basic -- "Estoy en Madrid y puedo ayudar con la logistica."
-```
+Rig is not being asked to return vague prose.
+It is being asked to return data that fits a target Rust type.
 
-This example lives in [`examples/openrouter_contract_basic.rs`](examples/openrouter_contract_basic.rs).
+### Formal Concept
 
-It does four things:
-
-1. loads environment variables,
-2. creates an OpenRouter client,
-3. builds a Rig extractor for `VolunteerIntent`,
-4. asks the extractor to turn natural language into structured Rust data.
-
-### The Rig Part, In Plain Language
-
-The important line is this:
+The extractor is parameterized by the contract type:
 
 ```rust
-let extractor = build_volunteer_intent_extractor(&client, &model);
+client.extractor::<VolunteerIntent>(model)
 ```
 
-That helper is defined in [`src/manual_retry.rs`](src/manual_retry.rs), and the builder looks like
-this:
+That means the extraction target is not inferred from the prompt.
+It is declared explicitly in code.
+
+### Mechanism
+
+This repository uses a helper builder in `src/manual_retry.rs`:
 
 ```rust
 client
@@ -451,19 +464,41 @@ client
     )
 ```
 
-Read that builder as:
+Read this builder as:
 
-- "The target Rust type is `VolunteerIntent`."
-- "Here are the normalization rules."
-- "Stay faithful to the original message."
-- "Do not invent data."
+- the target type is `VolunteerIntent`,
+- the model should normalize values into the contract vocabulary,
+- the model should stay faithful to the original message,
+- missing facts must stay missing.
 
-When extraction succeeds, you get a real `VolunteerIntent`, not a paragraph you still need to
-parse.
+### Before You Run The Provider-Backed Example
 
-### Code Snapshot: `examples/openrouter_contract_basic.rs`
+Create your local environment file:
 
-This is the full basic extraction example:
+```bash
+cp .env.example .env
+```
+
+Then fill in:
+
+```dotenv
+OPENROUTER_API_KEY=your_key_here
+OPENROUTER_MODEL=openai/gpt-4o-mini
+RUST_LOG=info
+```
+
+`OPENROUTER_MODEL` is optional because the examples fall back to the repository default when it is
+not set.
+
+### Practical Implementation
+
+Run:
+
+```bash
+cargo run --example openrouter_contract_basic -- "Estoy en Madrid y puedo ayudar con la logistica."
+```
+
+This example lives in `examples/openrouter_contract_basic.rs`:
 
 ```rust
 use std::env;
@@ -503,63 +538,110 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-## What Success And Failure Mean
+### Step-By-Step Execution
 
-This distinction is worth learning early.
+This program does exactly five important things:
+
+1. load environment variables,
+2. build an OpenRouter client,
+3. build an extractor for `VolunteerIntent`,
+4. call `extract(input).await`,
+5. print the validated contract.
+
+Core mental model:
+The extractor is a typed boundary, not a text-generation convenience wrapper.
+
+Common mistakes:
+- thinking the prompt alone defines the structure,
+- assuming the model should invent missing values,
+- forgetting that normalization rules belong in the extractor instructions.
+
+Expert extension:
+As systems grow, teams often separate three concerns:
+
+- contract shape,
+- extraction instructions,
+- business validation after extraction.
+
+That separation keeps the codebase readable and the failures diagnosable.
+
+## Part 7: What Success And Failure Mean
+
+Now we need a precise definition of success.
 
 ### Success
 
 Success means Rig returned a value of type `VolunteerIntent`.
 
-That means the output was good enough to deserialize into the contract.
+That is stronger than:
+
+- "the answer looked reasonable",
+- "the JSON looked valid",
+- "the user probably meant this."
+
+It means the extractor accepted the result as a valid instance of the contract.
 
 ### Failure
 
-Failure means Rig could not accept the output as a valid contract instance.
+Failure means the extractor could not accept the result as a valid contract instance.
 
-In practical terms, that can mean:
+In practical terms, that can happen when:
 
-- the response did not produce usable structured data,
-- the response shape did not match the schema,
-- the data could not be deserialized into the Rust type.
+- no usable structured data is produced,
+- the shape does not match the schema,
+- the data cannot deserialize into the Rust type.
 
-This is one of the healthiest ideas in LLM work:
+This is one of the healthiest mental shifts in LLM engineering:
 
-failure is not "the model disappointed us."
-Failure is "the contract was not satisfied."
+- failure is not embarrassment,
+- failure is information.
 
-That makes the next engineering decision much clearer.
+It tells you the contract boundary was not satisfied.
 
-## Why This Matters For Rig Agents
+### Contract Validation Versus Business Validation
 
-If you later build a full agent with Rig, you will often compose pieces like:
+This distinction matters a lot.
 
-- system instructions,
-- tools,
-- memory or context,
-- structured intermediate data,
-- retries and recovery behavior.
+Contract validation asks:
 
-This repository focuses on one of those pieces:
-the structured boundary between language and code.
+- Is the shape valid?
+- Are the fields compatible with the Rust type?
 
-That boundary matters in agent systems because agents regularly need to:
+Business validation asks:
 
-- choose valid tool arguments,
-- pass structured data between steps,
-- avoid hidden format drift,
-- recover cleanly when a step fails validation.
+- Is this data acceptable for the workflow?
+- Should this value be allowed downstream?
 
-So this project is not "less than" agent work.
-It is one of the best places to learn the part that keeps agent pipelines dependable.
+Example:
 
-## Two Retry Strategies In This Repo
+- contract-valid result: `skills = [Other]`
+- business question: should that be allowed into the logistics pipeline?
 
-This repository teaches two different retry styles.
+Core mental model:
+Schema-valid and business-valid are related, but they are not the same layer.
 
-### 1. Native Rig Retry
+Common mistake:
+Trying to put every business rule into the extraction schema.
 
-Rig already supports extractor retry:
+Expert extension:
+Stronger systems usually separate:
+
+- extraction contract,
+- business policy,
+- persistence model.
+
+That separation reduces accidental coupling.
+
+## Part 8: Retry And Repair
+
+The next problem is this:
+What should the system do when extraction fails?
+
+This repository teaches two answers.
+
+### Strategy 1: Native Rig Retry
+
+Rig already supports built-in retry:
 
 ```rust
 let extractor = client
@@ -568,17 +650,13 @@ let extractor = client
     .build();
 ```
 
-This is the shorter production-style approach.
-
-Run the example:
+Run:
 
 ```bash
 cargo run --example native_retry
 ```
 
-### Code Snapshot: `examples/native_retry.rs`
-
-This is the runnable native retry example:
+Here is the full example:
 
 ```rust
 use std::env;
@@ -621,26 +699,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-### 2. Manual Retry And Repair
+This approach is good when you want:
 
-This repo also keeps a manual retry loop on purpose.
+- less boilerplate,
+- a cleaner production path,
+- default retry behavior.
+
+### Strategy 2: Manual Retry And Repair
+
+This repository also keeps a manual retry loop for teaching purposes.
 
 Run:
 
 ```bash
 cargo run --example manual_contract_repair
 ```
-
-The manual loop is implemented in [`src/manual_retry.rs`](src/manual_retry.rs).
-
-It is useful because it makes the recovery logic visible:
-
-1. try extraction,
-2. inspect the error,
-3. build a repair prompt,
-4. retry with a bounded attempt limit.
-
-### The Repair Prompt
 
 The repair prompt builder is:
 
@@ -656,16 +729,7 @@ Last extraction error:\n{error}"
 }
 ```
 
-This is worth studying because it teaches a strong retry pattern:
-
-- keep the original user message visible,
-- make the failure explicit,
-- ask for correction against the contract,
-- do not silently mutate the task.
-
-### Code Snapshot: `examples/manual_contract_repair.rs`
-
-This is the runnable manual retry example:
+Here is the full runnable example:
 
 ```rust
 use std::env;
@@ -708,64 +772,100 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-### Which Retry Style Should You Prefer?
+This approach is good when you want:
 
-Use manual retry when you want to understand or teach the mechanism.
+- to understand the failure path,
+- to inspect each attempt,
+- to customize the repair prompt,
+- to teach or debug the mechanism.
 
-Use native Rig retry when:
-
-- the team already understands the recovery model,
-- you want less boilerplate,
-- you do not need a custom repair prompt.
-
-That is the main tradeoff:
+### The Trade-Off
 
 | Approach | Best when | What you can see clearly |
 | --- | --- | --- |
-| Manual retry-and-repair | learning, debugging, custom recovery | errors, repair prompts, exact control flow |
-| Native `.retries(...)` | simpler production code | concise setup with fewer moving parts |
+| Manual retry-and-repair | learning, debugging, custom recovery | repair prompts, attempt boundaries, exact recovery logic |
+| Native `.retries(...)` | simpler production code | concise configuration and less boilerplate |
 
-## Validation Is Not The Same As Business Rules
+Core mental model:
+Native retry is smaller.
+Manual retry is more visible.
 
-This repo mainly teaches schema-level validation.
+Common mistake:
+Thinking a retry is just "ask again."
+A good retry changes the context of the next attempt.
 
-That answers:
+Expert extension:
+In production systems, retries are often paired with tracing, metrics, fallback policies, and
+human-review triggers when repeated validation failure occurs.
 
-- Is the data shaped correctly?
-- Does it fit the Rust type?
+## Part 9: Why This Matters For Rig Agents
 
-But you may still need business validation after extraction.
+This repository does not build a full agent loop, but the lesson transfers directly.
 
-Example:
+Agent systems often need to:
 
-- schema-valid result: `skills = [Other]`
-- business question: "Do we allow this request into the logistics workflow?"
+- produce valid tool arguments,
+- move structured state between steps,
+- recover from partial failures,
+- preserve explicit interfaces between components.
 
-So a useful mental split is:
+Contract validation is one of the cleanest ways to keep that system disciplined.
 
-- contract validation checks shape,
-- business validation checks policy.
+If an agent calls a tool with vague prose instead of a typed contract, the same fragility returns.
 
-Both matter, but they solve different problems.
+Core mental model:
+Structured extraction is not separate from agent design.
+It is one of the foundations of agent reliability.
+
+Common mistake:
+Thinking agent systems only fail because of reasoning quality.
+Many failures are interface failures.
+
+Expert extension:
+As workflows become more complex, teams often add typed internal contracts not only at the edge of
+the system, but also between agent steps, tool layers, and storage layers.
+
+## Repository Tour
+
+These are the most important files:
+
+- `src/contract.rs`
+  The contract types used throughout the tutorial.
+- `src/main.rs`
+  The smallest offline example.
+- `examples/schema_smoke.rs`
+  Verifies that the schema can be generated.
+- `examples/openrouter_contract_basic.rs`
+  The smallest provider-backed extraction example.
+- `src/manual_retry.rs`
+  The teaching implementation of retry and repair.
+- `examples/manual_contract_repair.rs`
+  Runs the manual retry path.
+- `examples/native_retry.rs`
+  Runs Rig's built-in retry.
+- `scripts/run-contract-smoke-check.sh`
+  Runs the deterministic smoke check.
+- `scripts/run-contract-examples.sh`
+  Runs the example suite and skips provider-backed examples when the API key is missing.
 
 ## Recommended Learning Path
 
-If you want the smoothest path through the repo, use this order:
+If you want the smoothest path through the project, use this order:
 
 1. Run `cargo run`.
-   Learn the contract without any model call.
-2. Open [`src/contract.rs`](src/contract.rs).
-   Make sure every field and enum variant feels justified.
+   Learn the contract without involving a model.
+2. Read `src/contract.rs`.
+   Understand why each field and enum exists.
 3. Run `cargo run --example schema_smoke`.
-   Confirm the schema exists and contains the expected fields.
+   Verify the schema boundary.
 4. Run `cargo run --example openrouter_contract_basic -- "<your text>"`.
-   Watch Rig turn natural language into a typed value.
-5. Read [`src/manual_retry.rs`](src/manual_retry.rs).
-   Study how failure becomes a repair prompt.
+   Watch natural language turn into typed data.
+5. Read `src/manual_retry.rs`.
+   Study how validation failure becomes a repair prompt.
 6. Run `cargo run --example manual_contract_repair`.
-   See the explicit recovery path.
+   Watch the explicit recovery path.
 7. Run `cargo run --example native_retry`.
-   Compare the built-in Rig version.
+   Compare the production-style shortcut.
 
 ## Helpful Scripts
 
@@ -777,7 +877,7 @@ Run:
 ./scripts/run-contract-smoke-check.sh
 ```
 
-This runs the deterministic schema example and confirms the expected markers are present.
+This runs the deterministic schema example and checks for the expected markers.
 
 ### Example Suite
 
@@ -794,19 +894,19 @@ This script runs:
 - `manual_contract_repair`
 - `native_retry`
 
-If `OPENROUTER_API_KEY` is missing, the provider-backed examples are skipped and the offline example
+If `OPENROUTER_API_KEY` is missing, provider-backed examples are skipped and the offline example
 still runs.
 
 ## Exercises
 
-Try these in order if you want to extend the lesson:
+If you want to deepen the lesson, try these in order:
 
-1. Add a new skill variant and watch how the schema changes.
-2. Add a second contract for organizer intake and compare the two shapes.
-3. Add post-extraction business validation and decide which errors belong at which layer.
-4. Change the retry limit and observe how the flow changes.
-5. Replace the manual retry example with the native Rig retry path and explain what visibility you
-   gain and lose.
+1. Add a new skill variant and inspect how the schema changes.
+2. Add a second contract for organizer intake and compare the contract shapes.
+3. Add business validation after extraction and separate schema errors from policy errors.
+4. Change the retry limit and explain the effect on control flow.
+5. Replace the manual retry example with the native retry path and explain what visibility you gain
+   and lose.
 
 ## Commands To Run Before Sharing Changes
 
@@ -818,15 +918,16 @@ cargo test
 
 ## Final Takeaway
 
-The most important lesson in this repository is simple:
+The deepest lesson in this repository is simple:
 
 - natural language is flexible,
-- Rust types are precise,
-- Rig can bridge the two,
-- contract validation is what makes that bridge dependable.
+- software is not,
+- Rust types give software a trustworthy boundary,
+- Rig helps models cross that boundary,
+- validation is what keeps the crossing safe.
 
-Once this idea feels natural, you are in a much stronger position to build larger Rig workflows,
-including agent systems, without letting the rest of your code depend on fragile prose.
+If this mental model feels clear, you are already thinking about structured extraction the way
+experienced engineers do.
 
 ## Additional Related Resources
 
